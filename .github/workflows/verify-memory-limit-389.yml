@@ -1,0 +1,72 @@
+name: verify-memory-limit-389
+# Fork-only verification for dsx-ai-factory/model-streamer#389 (not part of the PR).
+on:
+  push:
+    branches: [verify/memory-limit-389]
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [master, verify/memory-limit-389]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.ref }}" }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpu-test-wheel
+          repository: dsx-ai-factory/model-streamer
+          run-id: 46549335825
+          github-token: ${{ github.token }}
+          path: /tmp/whl
+      - name: Install deps and master's libstreamer.so (nightly wheel built from e91baf5)
+        run: |
+          python -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install --quiet humanize numpy pytest safetensors
+          find /tmp/whl -type f | head
+          mkdir -p /tmp/x && for w in $(find /tmp/whl -name '*.whl'); do (cd /tmp/x && python -m zipfile -e "$w" .); done
+          so=$(find /tmp/x -name libstreamer.so | head -1); echo "lib: $so"
+          dst="$GITHUB_WORKSPACE/py/runai_model_streamer/runai_model_streamer/libstreamer/lib/libstreamer.so"
+          rm -f "$dst" && cp "$so" "$dst"
+      - name: Unit tests (distributed_streamer)
+        working-directory: py/runai_model_streamer
+        run: |
+          PYTHONPATH=. python -m pytest -q -p no:cacheprovider runai_model_streamer/distributed_streamer/tests -k "not dist_test" 2>&1 | tail -25
+          PYTHONPATH=. python -m pytest -q -p no:cacheprovider runai_model_streamer/distributed_streamer/tests -k "not dist_test" > /dev/null 2>&1; echo "exit=$?"
+      - name: Unit tests (safetensors_streamer)
+        working-directory: py/runai_model_streamer
+        run: |
+          PYTHONPATH=. python -m pytest -q -p no:cacheprovider runai_model_streamer/safetensors_streamer/tests 2>&1 | tail -5
+  header-fix-reverted:
+    # The new end-to-end test must FAIL without the header-read fix (51692d1 code), proving it covers the bug.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpu-test-wheel
+          repository: dsx-ai-factory/model-streamer
+          run-id: 46549335825
+          github-token: ${{ github.token }}
+          path: /tmp/whl
+      - name: Install deps and libstreamer.so
+        run: |
+          python -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install --quiet humanize numpy pytest safetensors
+          mkdir -p /tmp/x && for w in $(find /tmp/whl -name '*.whl'); do (cd /tmp/x && python -m zipfile -e "$w" .); done
+          so=$(find /tmp/x -name libstreamer.so | head -1)
+          dst="$GITHUB_WORKSPACE/py/runai_model_streamer/runai_model_streamer/libstreamer/lib/libstreamer.so"
+          rm -f "$dst" && cp "$so" "$dst"
+      - name: Revert only the header-read fix and run the new test
+        working-directory: py/runai_model_streamer
+        run: |
+          git checkout 51692d1 -- runai_model_streamer/safetensors_streamer/safetensors_pytorch.py runai_model_streamer/safetensors_streamer/safetensors_streamer.py
+          set +e
+          PYTHONPATH=. python -m pytest -q -p no:cacheprovider runai_model_streamer/safetensors_streamer/tests/test_memory_limit.py 2>&1 | tail -8
+          echo "reverted-run exit=${PIPESTATUS[0]}"
