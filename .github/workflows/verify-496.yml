@@ -1,0 +1,23 @@
+name: verify-496
+on: push
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install runai-model-streamer safetensors==0.8.0
+      - run: python3 -m unittest discover -s benchmarks/tests
+      - run: |
+          for s in dense many-small few-large; do python3 benchmarks/make_model.py /tmp/m-$s --shape $s; done
+      - run: |
+          for s in dense many-small few-large; do
+            python3 benchmarks/bench.py /tmp/m-$s --device cpu --loaders safetensors,streamer --no-calibrate --out /tmp/res-$s.json || echo "exit $? for $s"
+          done
+      - run: |
+          for s in dense many-small few-large; do echo "== $s"; python3 -c "import json,sys; d=json.load(open('/tmp/res-$s.json')); print(json.dumps(d, indent=1)[:3000])"; done
+      - uses: actions/upload-artifact@v4
+        with: {name: results, path: /tmp/res-*.json}
