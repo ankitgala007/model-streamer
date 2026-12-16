@@ -1,0 +1,26 @@
+name: verify-498
+on: push
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install runai-model-streamer safetensors==0.8.0
+      - run: python3 -m unittest discover -s benchmarks/tests
+      - run: python3 benchmarks/make_model.py /tmp/m --gib 1
+      - run: python3 benchmarks/sweep.py /tmp/m --tests streamer_cpu --vary RUNAI_STREAMER_CONCURRENCY=4 --vary RUNAI_STREAMER_CONCURRENCY=16 --out-dir /tmp/sweep --dry-run
+      - run: |
+          set +e
+          python3 benchmarks/sweep.py /tmp/m --tests streamer_cpu --vary RUNAI_STREAMER_CONCURRENCY=4 --vary RUNAI_STREAMER_CONCURRENCY=16 --out-dir /tmp/sweep
+          echo "sweep exit=$?"
+          ls -la /tmp/sweep
+          for f in /tmp/sweep/point-*.json; do echo "== $f"; python3 -c "import json,sys; d=json.load(open('$f')); print({k: d.get(k) for k in ('ok','settings','failure','status')}); r=d.get('results') or []; [print(x.get('test'), x.get('ok'), x.get('gibps'), x.get('load_s')) for x in r]"; done
+          echo "-- bad point (expect FAILED or CRASHED, sweep exit 1):"
+          python3 benchmarks/sweep.py /tmp/m --tests streamer_cpu --vary RUNAI_STREAMER_FS_STRATEGY=bogus --out-dir /tmp/sweep-bad
+          echo "sweep exit=$?"
+      - uses: actions/upload-artifact@v4
+        with: {name: sweep, path: /tmp/sweep*}
